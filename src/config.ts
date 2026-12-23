@@ -67,10 +67,10 @@ export function resolveRuntime(config: CorsProxyConfig): Runtime {
   return "cloudflare"
 }
 
-const DEFAULTS: { region: string; rateLimit: RateLimitConfig; cors: CorsConfig; cache: CacheConfig; tags: Record<string, string> } = {
+const DEFAULTS: { region: string; rateLimit: RateLimitConfig; cors: Omit<CorsConfig, "origins">; cache: CacheConfig; tags: Record<string, string> } = {
   region: "us-east-1",
   rateLimit: { perIp: 60, window: "1m" },
-  cors: { origins: ["*"], maxAge: 86400 },
+  cors: { maxAge: 86400 },
   cache: { ttl: 300, maxSize: 1000 },
   tags: {},
 }
@@ -138,6 +138,15 @@ export function parseConfig(parsed: Record<string, unknown>): CorsProxyConfig {
     throw new Error(`Invalid allow rule: ${JSON.stringify(rule)}`)
   }
 
+  const cors = { ...DEFAULTS.cors, ...(parsed.cors as Partial<CorsConfig> | undefined) }
+  const { origins } = cors
+  if (!Array.isArray(origins) || origins.length === 0 || !origins.every(o => typeof o === "string")) {
+    throw new Error(
+      `Config requires "cors.origins": list the origins of the apps that use this proxy ` +
+      `(e.g. ["https://my-app.example.com", "http://localhost:*"]), or ["*"] to let any website use it`,
+    )
+  }
+
   const cache: CacheConfig = { ...DEFAULTS.cache, ...(parsed.cache as Partial<CacheConfig> | undefined) }
   const varyHeaders = lowercaseHeaderList(cache.varyHeaders, "cache.varyHeaders")
   if (varyHeaders) {
@@ -154,7 +163,7 @@ export function parseConfig(parsed: Record<string, unknown>): CorsProxyConfig {
     region: (parsed.region as string) ?? DEFAULTS.region,
     allow: parsed.allow as AllowRule[],
     rateLimit: { ...DEFAULTS.rateLimit, ...(parsed.rateLimit as Partial<RateLimitConfig> | undefined) },
-    cors: { ...DEFAULTS.cors, ...(parsed.cors as Partial<CorsConfig> | undefined) },
+    cors: { ...cors, origins },
     cache,
     tags: { ...DEFAULTS.tags, ...(parsed.tags as Record<string, string> | undefined) },
     runtime: parsed.runtime as Runtime | undefined,
@@ -163,4 +172,10 @@ export function parseConfig(parsed: Record<string, unknown>): CorsProxyConfig {
     forwardHeaders: lowercaseHeaderList(parsed.forwardHeaders, "forwardHeaders"),
     urlMode: parsed.urlMode as "query" | "path" | undefined,
   }
+}
+
+/** Set when `cors.origins` lets any website use the proxy (allowed, but worth a reminder). */
+export function wildcardOriginWarning(config: CorsProxyConfig): string | undefined {
+  if (!config.cors.origins.includes("*")) return undefined
+  return `Warning: cors.origins includes "*": any website can use this proxy from its visitors' browsers`
 }

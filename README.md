@@ -34,6 +34,8 @@ Create `.cors-prxy.json` in your project root:
 
 This deploys to **Cloudflare Workers** by default. For AWS Lambda, add `"runtime": "lambda"`.
 
+`cors.origins` is required: without it, any website could use your proxy from its visitors' browsers. List your app's origins, or write `["*"]` to allow that on purpose (`deploy` and `status` then print a warning).
+
 ### Config fields
 
 | Field | Type | Default | Description |
@@ -47,7 +49,7 @@ This deploys to **Cloudflare Workers** by default. For AWS Lambda, add `"runtime
 | `urlMode` | `"query" \| "path"` | `"query"` | `?url=` vs `/<host>/<path>` routing |
 | `rateLimit.perIp` | `number` | `60` | Max requests per IP per window |
 | `rateLimit.window` | `string` | `"1m"` | Rate limit window (`"30s"`, `"1m"`, `"1h"`) |
-| `cors.origins` | `string[]` | `["*"]` | Allowed CORS origins (globs) |
+| `cors.origins` | `string[]` | (required) | Allowed CORS origins (globs); `["*"]` lets any website use the proxy |
 | `cors.maxAge` | `number` | `86400` | `Access-Control-Max-Age` in seconds |
 | `cache.ttl` | `number` | `300` | Response cache TTL in seconds |
 | `cache.maxSize` | `number` | `1000` | Max cached responses (LRU) |
@@ -78,6 +80,7 @@ By default, only GET/HEAD are proxied (read-only). For APIs that need POST/PUT/e
 {
   "name": "my-api-proxy",
   "allow": ["api.example.com"],
+  "cors": { "origins": ["https://my-app.example.com"] },
   "methods": ["*"],
   "forwardHeaders": ["content-type", "authorization"],
   "urlMode": "path",
