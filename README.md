@@ -176,14 +176,14 @@ GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and U
 - Upstream responses that aren't 2xx, set a cookie, or are marked `Cache-Control: private` / `no-store` / `no-cache` are not cached, and the client gets the upstream `Cache-Control` (or `no-store`).
 - `cache.ttl: 0` turns caching off.
 
-Each Lambda container / Worker isolate keeps an in-memory LRU (`cache.maxSize` entries). On Cloudflare, responses also go to the [Cache API], shared by the worker's isolates in a Cloudflare location; Cloudflare documents it as working on custom domains (`cloudflare.route`), so on `workers.dev` only the in-memory tier may apply.
+Each Lambda container / Worker isolate keeps an in-memory LRU (`cache.maxSize` entries). On Cloudflare, responses also go to the [Cache API], which the worker's isolates in a Cloudflare location share. Cloudflare's docs mention only custom domains, but it works on `workers.dev` too: tested in Dec 2026, an entry stored by one isolate was read by five others in the same location.
 
 ### Security
 
 - **Domain allowlist**: only configured domains are proxied, glob matching via [picomatch]
 - **Path allowlist**: optional per-domain path restrictions
 - **Redirects**: followed manually (up to 5), each hop re-checked against the allowlist; a disallowed hop returns `403`. Credentials are dropped when a redirect changes origin
-- **Rate limiting**: per IP. On Cloudflare, counts are shared by all of the worker's isolates in a Cloudflare location (approximate, and per location rather than global). On Lambda and in `dev` they live in each container's memory: best effort, since a client whose requests land on several containers gets more
+- **Rate limiting**: per IP, best effort. On Cloudflare it goes through the [rate limiting binding], which Cloudflare describes as approximate and per location. Tested in Dec 2026 (`workers.dev`, limit 60 per minute), counts did not sync between isolates in one location even after 40s: each isolate allowed 61 calls for a key. A client whose requests spread over 13 isolates got 150 requests through in 4s. On Lambda and in `dev`, counts live in each container's memory, with the same caveat: a client whose requests land on several containers gets more. For a strict limit, Cloudflare suggests Durable Objects
 - **Methods**: configurable — read-only by default, opt-in for mutations
 - **Header forwarding**: explicit allowlist only — no cookies/credentials forwarded by default
 - **Inert responses**: every response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so a proxied HTML page opened directly can't run scripts on the proxy's origin (`fetch` callers are unaffected)
