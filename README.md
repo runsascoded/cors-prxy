@@ -48,7 +48,7 @@ This deploys to **Cloudflare Workers** by default. For AWS Lambda, add `"runtime
 | `forwardHeaders` | `string[]` | `[]` | Request headers to forward upstream |
 | `urlMode` | `"query" \| "path"` | `"query"` | `?url=` vs `/<host>/<path>` routing |
 | `rateLimit.perIp` | `number` | `60` | Max requests per IP per window |
-| `rateLimit.window` | `string` | `"1m"` | Rate limit window (`"30s"`, `"1m"`, `"1h"`) |
+| `rateLimit.window` | `string` | `"1m"` | Rate limit window (`"30s"`, `"1m"`, `"1h"`; Cloudflare supports only `"10s"` and `"1m"`) |
 | `cors.origins` | `string[]` | (required) | Allowed CORS origins (globs); `["*"]` lets any website use the proxy |
 | `cors.maxAge` | `number` | `86400` | `Access-Control-Max-Age` in seconds |
 | `cache.ttl` | `number` | `300` | Response cache TTL in seconds |
@@ -114,7 +114,7 @@ cors-prxy dev -p 4000         # custom port
 ### What `deploy` creates
 
 **Cloudflare Workers** (default):
-- Worker script on `workers.dev` subdomain
+- Worker script on `workers.dev` subdomain, with a [rate limiting binding] (`RATE_LIMITER`) enforcing `rateLimit`
 - Requires `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (or `cloudflare.accountId` in config)
 
 **AWS Lambda**:
@@ -176,12 +176,14 @@ GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and U
 - Upstream responses that aren't 2xx, set a cookie, or are marked `Cache-Control: private` / `no-store` / `no-cache` are not cached, and the client gets the upstream `Cache-Control` (or `no-store`).
 - `cache.ttl: 0` turns caching off.
 
+Each Lambda container / Worker isolate keeps an in-memory LRU (`cache.maxSize` entries). On Cloudflare, responses also go to the [Cache API], shared by the worker's isolates in a Cloudflare location; Cloudflare documents it as working on custom domains (`cloudflare.route`), so on `workers.dev` only the in-memory tier may apply.
+
 ### Security
 
 - **Domain allowlist**: only configured domains are proxied, glob matching via [picomatch]
 - **Path allowlist**: optional per-domain path restrictions
 - **Redirects**: followed manually (up to 5), each hop re-checked against the allowlist; a disallowed hop returns `403`. Credentials are dropped when a redirect changes origin
-- **Rate limiting**: per-IP, in-memory (resets on cold start)
+- **Rate limiting**: per IP. On Cloudflare, counts are shared by all of the worker's isolates in a Cloudflare location (approximate, and per location rather than global). On Lambda and in `dev` they live in each container's memory: best effort, since a client whose requests land on several containers gets more
 - **Methods**: configurable — read-only by default, opt-in for mutations
 - **Header forwarding**: explicit allowlist only — no cookies/credentials forwarded by default
 - **Inert responses**: every response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so a proxied HTML page opened directly can't run scripts on the proxy's origin (`fetch` callers are unaffected)
@@ -189,6 +191,8 @@ GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and U
 - **Timeout**: 10s upstream fetch timeout
 
 [picomatch]: https://github.com/micromatch/picomatch
+[rate limiting binding]: https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
+[Cache API]: https://developers.cloudflare.com/workers/runtime-apis/cache/
 
 ## Development
 

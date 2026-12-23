@@ -54,3 +54,15 @@ describe("response headers", () => {
     expect(res.headers).toEqual({ ...cors, "content-type": "application/json", ...hardening })
   })
 })
+
+describe("rate limit response", () => {
+  it("says to retry after the configured window", async () => {
+    const handle = createProxyHandler({ ...config, rateLimit: { perIp: 1, window: "10s" } })
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("ok")))
+    const r = { ...req("https://example.com/"), ip: "1.2.3.4" }
+    await handle(r)
+    const res = await handle(r)
+    vi.unstubAllGlobals()
+    expect([res.status, res.headers["retry-after"]]).toEqual([429, "10"])
+  })
+})

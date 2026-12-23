@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { parseWindow } from "./config.js"
 import type { CorsProxyConfig } from "./config.js"
 import type { DeployResult } from "./deploy-lambda.js"
+import { CF_RATE_LIMITER_BINDING } from "./rate-limit.js"
 
 function getCfAuth(): { apiToken: string } {
   const apiToken = process.env.CLOUDFLARE_API_TOKEN
@@ -40,6 +42,40 @@ function getWorkerName(config: CorsProxyConfig): string {
   return config.cloudflare?.workerName ?? `cors-prxy-${config.name}`
 }
 
+/**
+ * FNV-1a hash of the worker name: a stable rate-limit namespace per proxy, so proxies on one
+ * account don't share counters.
+ */
+export function rateLimitNamespaceId(workerName: string): string {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(workerName)) {
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  }
+  return String(hash || 1)
+}
+
+/** Workers rate limits count per 10s or 60s window only. */
+const CF_RATE_LIMIT_PERIODS: Record<number, number> = { 10_000: 10, 60_000: 60 }
+
+/** Upload metadata for the worker script, including its rate-limit binding. */
+export function workerMetadata(config: CorsProxyConfig, workerName: string) {
+  const period = CF_RATE_LIMIT_PERIODS[parseWindow(config.rateLimit.window)]
+  if (!period) {
+    throw new Error(`Cloudflare rate limits support only 10s and 1m windows (rateLimit.window is "${config.rateLimit.window}")`)
+  }
+  return {
+    main_module: "index.mjs",
+    compatibility_date: config.cloudflare?.compatibilityDate ?? "2024-01-01",
+    compatibility_flags: ["nodejs_compat"],
+    bindings: [{
+      type: "ratelimit",
+      name: CF_RATE_LIMITER_BINDING,
+      namespace_id: rateLimitNamespaceId(workerName),
+      simple: { limit: config.rateLimit.perIp, period },
+    }],
+  }
+}
+
 interface CfApiResponse {
   success: boolean
   result?: Record<string, unknown>
@@ -75,9 +111,10 @@ function loadCfBundle(): string {
 }
 
 export async function deployCf(config: CorsProxyConfig): Promise<DeployResult> {
+  const workerName = getWorkerName(config)
+  const metadata = JSON.stringify(workerMetadata(config, workerName))
   const { apiToken } = getCfAuth()
   const accountId = await resolveAccountId(apiToken, config)
-  const workerName = getWorkerName(config)
 
   // Load pre-built worker bundle
   let bundleCode = loadCfBundle()
@@ -95,12 +132,6 @@ export async function deployCf(config: CorsProxyConfig): Promise<DeployResult> {
 
   // Upload worker as ESM module
   console.log(`${created ? "Creating" : "Updating"} Cloudflare Worker: ${workerName}`)
-
-  const metadata = JSON.stringify({
-    main_module: "index.mjs",
-    compatibility_date: config.cloudflare?.compatibilityDate ?? "2024-01-01",
-    compatibility_flags: ["nodejs_compat"],
-  })
 
   const boundary = `----CorsProxyBoundary${Date.now()}`
   const body = [

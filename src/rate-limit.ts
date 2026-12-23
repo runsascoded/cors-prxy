@@ -24,3 +24,20 @@ export function memoryRateLimiter(perKey: number, windowMs: number): RateLimiter
     },
   }
 }
+
+/** Name of the Workers rate-limit binding `deploy` attaches to a Cloudflare proxy. */
+export const CF_RATE_LIMITER_BINDING = "RATE_LIMITER"
+
+/** A Workers rate-limit binding (`env.RATE_LIMITER`). */
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>
+}
+
+/** Counts shared by all isolates in a Cloudflare location (approximate, not global). */
+export function bindingRateLimiter(binding: RateLimitBinding): RateLimiter {
+  return {
+    async limit(key) {
+      return (await binding.limit({ key })).success
+    },
+  }
+}

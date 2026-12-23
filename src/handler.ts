@@ -136,7 +136,7 @@ async function fetchUpstream(targetUrl: string, init: UpstreamRequest, config: C
 }
 
 /** Read a body, giving up (and cancelling the stream) once it passes `limit` bytes. */
-async function readLimited(response: Response, limit: number): Promise<Uint8Array | undefined> {
+async function readLimited(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (!response.body) return new Uint8Array()
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -286,7 +286,7 @@ async function handleProxyRequest(
   if (req.ip && !await rateLimiter.limit(req.ip)) {
     return {
       status: 429,
-      headers: { ...cors, "content-type": "application/json", "retry-after": "60" },
+      headers: { ...cors, "content-type": "application/json", "retry-after": String(Math.ceil(parseWindow(config.rateLimit.window) / 1000)) },
       body: JSON.stringify({ error: "Rate limit exceeded" }),
     }
   }

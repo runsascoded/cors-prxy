@@ -10,7 +10,12 @@ An audit of `src/handler.ts` (2026-12-22, from the thrds session while designing
 - [x] 2. Redirects: `redirect: "manual"`, each hop re-checked with `isAllowed` (which also rejects non-HTTP schemes); a disallowed hop is `403 {error: "Redirect target not allowed", host}`, more than 5 is `502`. Following the Fetch spec, 303 (and 301/302 after POST) become a bodiless GET (dropping `content-type` etc.), and credential headers are dropped when a hop changes origin. A streamed request body is read up front so 307/308 can re-send it. Checked against a real local server too, not just mocks: real `fetch` with `manual` returns the 3xx and its `Location`.
 - [x] 5. Response hardening: `nosniff` + `sandbox; default-src 'none'` on every response (proxied, cached, and the proxy's own errors). Skipped the optional `Content-Disposition: attachment`: the sandbox already makes a navigated-to page inert.
 - [x] 3. No default origins: `parseConfig` (so `loadConfig`, hence every command) throws without a non-empty `cors.origins`; `["*"]` still works when explicit, and `deploy`/`status` print a warning for it. Both live configs load: og-crd lists origins, aws-static-sso has an explicit `["*"]` (it now gets the warning).
-- [ ] 4. Shared rate limit / cache on Cloudflare
+- [x] 4. Shared rate limit / cache on Cloudflare:
+  - `deploy` attaches a `ratelimit` binding (`RATE_LIMITER`, `simple: {limit: perIp, period}`) via the upload metadata (`workerMetadata`). `namespace_id` is an FNV-1a hash of the worker name, so proxies on one account don't share counters. `rateLimit.window` must map to 10s or 60s, else `deploy` fails before any API call. The Worker uses the binding when present and falls back to memory otherwise (e.g. a worker deployed by an older version).
+  - Cache: kept the in-memory LRU as a first tier and added the Cache API (`caches.default`) as a second (`tieredCache`), keyed under the worker's own origin (`/__cors-prxy-cache/<key>`), rather than replacing the LRU. Cloudflare only documents Cache API operations as working "on custom domains", and both live proxies are on `workers.dev`, where it may be a no-op.
+  - Lambda: README says the limit is per container, best effort.
+  - Also: the 429's `retry-after` was always `60`; it now follows `rateLimit.window`.
+- [ ] Verify on Cloudflare: redeploy a proxy and check that the upload API accepts the `ratelimit` binding, that a burst past `perIp` gets 429s, and whether the Cache API tier does anything on `workers.dev` (`x-cors-prxy-cache: hit` from a fresh isolate).
 
 ## 1. Cached responses leak between callers
 
