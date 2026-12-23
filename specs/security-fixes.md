@@ -7,7 +7,7 @@ An audit of `src/handler.ts` (2026-12-22, from the thrds session while designing
 - [x] Refactor: `createProxyHandler(config, { cache, rateLimiter })` replaces the module-level cache and rate-limit map, so runtimes can inject shared implementations and each test gets a fresh handler.
 - [x] 6. Binary bodies: upstream bodies are read as bytes with a streaming 5MB limit; the Lambda adapter base64-encodes them; `dev` no longer decodes request bodies as UTF-8.
 - [x] 1. Cache isolation: requests forwarding any header skip the cache unless it's listed in a new `cache.varyHeaders` (values join the key; credential headers can't be listed). Upstream non-2xx, `Set-Cookie`, and `private`/`no-store`/`no-cache` responses aren't cached, and get upstream `Cache-Control` (or `no-store`) instead of `public`. Key includes the method: HEAD-then-GET was a real bug, not just fragile (the GET got the HEAD's empty body for the TTL). `ttl: 0` / `maxSize: 0` now disable caching (`LRUCache(0, …)` used to keep 1 entry). `forwardHeaders` are lowercased on load.
-- [ ] 2. Redirects
+- [x] 2. Redirects: `redirect: "manual"`, each hop re-checked with `isAllowed` (which also rejects non-HTTP schemes); a disallowed hop is `403 {error: "Redirect target not allowed", host}`, more than 5 is `502`. Following the Fetch spec, 303 (and 301/302 after POST) become a bodiless GET (dropping `content-type` etc.), and credential headers are dropped when a hop changes origin. A streamed request body is read up front so 307/308 can re-send it. Checked against a real local server too, not just mocks: real `fetch` with `manual` returns the 3xx and its `Location`.
 - [ ] 5. Response hardening
 - [ ] 3. No default origins
 - [ ] 4. Shared rate limit / cache on Cloudflare

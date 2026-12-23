@@ -9,6 +9,10 @@ import picomatch from "picomatch"
 
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
 const FETCH_TIMEOUT_MS = 10_000
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
+/** Dropped when a redirect turns the request into a bodiless GET, as the Fetch spec does. */
+const BODY_HEADERS = ["content-type", "content-encoding", "content-language", "content-location"]
 
 export interface ProxyRequest {
   method: string
@@ -67,6 +71,60 @@ function corsHeaders(config: CorsProxyConfig, requestOrigin?: string): Record<st
   }
 
   return hdrs
+}
+
+interface UpstreamRequest {
+  method: string
+  body?: BodyInit
+  headers?: Record<string, string>
+}
+
+type UpstreamResult =
+  | { response: Response }
+  | { status: number, error: Record<string, string> }
+
+/**
+ * Fetch `targetUrl`, following redirects only to URLs the allowlist accepts. Like the Fetch spec,
+ * 303 (and 301/302 after a POST) become a bodiless GET, and credentials are dropped when a
+ * redirect leaves the current origin.
+ */
+async function fetchUpstream(targetUrl: string, init: UpstreamRequest, config: CorsProxyConfig): Promise<UpstreamResult> {
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+  let url = targetUrl
+  let { method, body } = init
+  const headers = init.headers && { ...init.headers }
+  for (let redirects = 0; ; redirects++) {
+    const response = await fetch(url, { method, body, headers, redirect: "manual", signal })
+    const location = response.headers.get("location")
+    if (!REDIRECT_STATUSES.includes(response.status) || location === null) return { response }
+    await response.body?.cancel()
+
+    if (redirects === MAX_REDIRECTS) {
+      return { status: 502, error: { error: `Too many redirects (max ${MAX_REDIRECTS})` } }
+    }
+    let next: URL
+    try {
+      next = new URL(location, url)
+    } catch {
+      return { status: 502, error: { error: "Invalid redirect location" } }
+    }
+    if (!isAllowed(next.href, config.allow)) {
+      return { status: 403, error: { error: "Redirect target not allowed", host: next.hostname } }
+    }
+
+    const toGet = (response.status === 303 && method !== "HEAD")
+      || ((response.status === 301 || response.status === 302) && method === "POST")
+    if (toGet) {
+      method = "GET"
+      body = undefined
+    }
+    if (headers) {
+      if (toGet) for (const name of BODY_HEADERS) delete headers[name]
+      if (next.origin !== new URL(url).origin) for (const name of CREDENTIAL_HEADERS) delete headers[name]
+      headers["host"] = next.host
+    }
+    url = next.href
+  }
 }
 
 /** Read a body, giving up (and cancelling the stream) once it passes `limit` bytes. */
@@ -241,16 +299,13 @@ async function handleProxyRequest(
     }
   }
 
-  // Build upstream fetch options
-  const fetchInit: RequestInit = {
-    method: req.method,
-    redirect: "follow",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  }
+  const upstreamReq: UpstreamRequest = { method: req.method }
 
-  // Forward body for non-GET/HEAD
+  // Forward body for non-GET/HEAD; a stream is read up front so a 307/308 can re-send it
   if (!isCacheable(req.method) && req.body) {
-    fetchInit.body = req.body as BodyInit
+    upstreamReq.body = req.body instanceof ReadableStream
+      ? new Uint8Array(await new Response(req.body).arrayBuffer())
+      : req.body as BodyInit
   }
 
   // Forward configured headers
@@ -260,13 +315,21 @@ async function handleProxyRequest(
     const targetHost = new URL(targetUrl).host
     headers["host"] = targetHost
     delete headers["origin"]
-    fetchInit.headers = headers
+    upstreamReq.headers = headers
   }
 
   // Fetch upstream
   let response: Response
   try {
-    response = await fetch(targetUrl, fetchInit)
+    const result = await fetchUpstream(targetUrl, upstreamReq, config)
+    if (!("response" in result)) {
+      return {
+        status: result.status,
+        headers: { ...cors, "content-type": "application/json" },
+        body: JSON.stringify(result.error),
+      }
+    }
+    response = result.response
   } catch (err) {
     const message = err instanceof Error ? err.message : "Upstream fetch failed"
     return {

@@ -177,6 +177,7 @@ GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and U
 
 - **Domain allowlist**: only configured domains are proxied, glob matching via [picomatch]
 - **Path allowlist**: optional per-domain path restrictions
+- **Redirects**: followed manually (up to 5), each hop re-checked against the allowlist; a disallowed hop returns `403`. Credentials are dropped when a redirect changes origin
 - **Rate limiting**: per-IP, in-memory (resets on cold start)
 - **Methods**: configurable — read-only by default, opt-in for mutations
 - **Header forwarding**: explicit allowlist only — no cookies/credentials forwarded by default
