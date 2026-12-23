@@ -21,7 +21,15 @@ export interface CorsConfig {
 export interface CacheConfig {
   ttl: number
   maxSize: number
+  /**
+   * Forwarded headers that don't make a response caller-specific (e.g. `accept`); their values
+   * join the cache key. A request carrying any other forwarded header bypasses the cache.
+   */
+  varyHeaders?: string[]
 }
+
+/** Headers that identify the caller: requests carrying them are never cached. */
+export const CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization"]
 
 export type Runtime = "cloudflare" | "lambda"
 
@@ -96,7 +104,19 @@ export async function loadConfig(path?: string): Promise<CorsProxyConfig> {
   } catch {
     throw new Error(`Invalid JSON in config file: ${configPath}`)
   }
+  return parseConfig(parsed)
+}
 
+function lowercaseHeaderList(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || !value.every(v => typeof v === "string")) {
+    throw new Error(`"${field}" must be an array of header names`)
+  }
+  return value.map(v => v.toLowerCase())
+}
+
+/** Validate a parsed config file and fill in defaults. */
+export function parseConfig(parsed: Record<string, unknown>): CorsProxyConfig {
   if (!parsed.name || typeof parsed.name !== "string") {
     throw new Error(`Config requires a "name" string field`)
   }
@@ -118,18 +138,29 @@ export async function loadConfig(path?: string): Promise<CorsProxyConfig> {
     throw new Error(`Invalid allow rule: ${JSON.stringify(rule)}`)
   }
 
+  const cache: CacheConfig = { ...DEFAULTS.cache, ...(parsed.cache as Partial<CacheConfig> | undefined) }
+  const varyHeaders = lowercaseHeaderList(cache.varyHeaders, "cache.varyHeaders")
+  if (varyHeaders) {
+    if (varyHeaders.some(h => CREDENTIAL_HEADERS.includes(h))) {
+      throw new Error(
+        `cache.varyHeaders cannot include credential headers (${CREDENTIAL_HEADERS.join(", ")}): requests carrying them are never cached`,
+      )
+    }
+    cache.varyHeaders = varyHeaders
+  }
+
   return {
     name: parsed.name,
     region: (parsed.region as string) ?? DEFAULTS.region,
     allow: parsed.allow as AllowRule[],
     rateLimit: { ...DEFAULTS.rateLimit, ...(parsed.rateLimit as Partial<RateLimitConfig> | undefined) },
     cors: { ...DEFAULTS.cors, ...(parsed.cors as Partial<CorsConfig> | undefined) },
-    cache: { ...DEFAULTS.cache, ...(parsed.cache as Partial<CacheConfig> | undefined) },
+    cache,
     tags: { ...DEFAULTS.tags, ...(parsed.tags as Record<string, string> | undefined) },
     runtime: parsed.runtime as Runtime | undefined,
     cloudflare: parsed.cloudflare as CloudflareConfig | undefined,
     methods: parsed.methods as string[] | undefined,
-    forwardHeaders: parsed.forwardHeaders as string[] | undefined,
+    forwardHeaders: lowercaseHeaderList(parsed.forwardHeaders, "forwardHeaders"),
     urlMode: parsed.urlMode as "query" | "path" | undefined,
   }
 }

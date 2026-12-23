@@ -27,6 +27,7 @@ export class LRUCache<T> {
   }
 
   set(key: string, value: T): void {
+    if (this.maxSize <= 0) return
     this.map.delete(key)
     if (this.map.size >= this.maxSize) {
       // Evict oldest (first key)

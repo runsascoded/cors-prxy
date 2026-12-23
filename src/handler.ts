@@ -1,7 +1,7 @@
 import { isAllowed } from "./allowlist.js"
 import { memoryCache } from "./cache.js"
 import type { CachedResponse, ResponseCache } from "./cache.js"
-import { parseWindow } from "./config.js"
+import { CREDENTIAL_HEADERS, parseWindow } from "./config.js"
 import type { CorsProxyConfig } from "./config.js"
 import { memoryRateLimiter } from "./rate-limit.js"
 import type { RateLimiter } from "./rate-limit.js"
@@ -103,6 +103,35 @@ function isCacheable(method: string): boolean {
   return method === "GET" || method === "HEAD"
 }
 
+/** Configured headers present on the request, to send upstream. */
+function forwardedHeaders(req: ProxyRequest, config: CorsProxyConfig): Record<string, string> {
+  const headers: Record<string, string> = {}
+  for (const name of config.forwardHeaders ?? []) {
+    const value = req.headers?.[name]
+    if (value) headers[name] = value
+  }
+  return headers
+}
+
+/**
+ * Shared-cache key for a request, or undefined if its response must not be shared: caching is off,
+ * the method isn't GET/HEAD, or it forwards a header not listed in `cache.varyHeaders` (which
+ * includes any credential header).
+ */
+function cacheKey(method: string, targetUrl: string, forwarded: Record<string, string>, config: CorsProxyConfig): string | undefined {
+  if (!isCacheable(method) || config.cache.ttl <= 0 || config.cache.maxSize <= 0) return undefined
+  const vary = config.cache.varyHeaders ?? []
+  if (Object.keys(forwarded).some(name => !vary.includes(name) || CREDENTIAL_HEADERS.includes(name))) return undefined
+  return [method, targetUrl, ...vary.map(name => `${name}: ${forwarded[name] ?? ""}`)].join("\n")
+}
+
+/** Whether an upstream response may be shared between callers. */
+function isShareable(response: Response): boolean {
+  if (!response.ok || response.headers.has("set-cookie")) return false
+  const cacheControl = response.headers.get("cache-control")?.toLowerCase() ?? ""
+  return !/(^|[\s,])(private|no-store|no-cache)\b/.test(cacheControl)
+}
+
 function parseTargetUrl(reqUrl: string, config: CorsProxyConfig): string {
   const urlMode = config.urlMode ?? "query"
 
@@ -193,9 +222,11 @@ async function handleProxyRequest(
     }
   }
 
-  // Check cache (only for GET/HEAD)
-  if (isCacheable(req.method)) {
-    const cached = await responseCache.get(targetUrl)
+  const forwarded = forwardedHeaders(req, config)
+  const key = cacheKey(req.method, targetUrl, forwarded, config)
+
+  if (key !== undefined) {
+    const cached = await responseCache.get(key)
     if (cached) {
       return {
         status: cached.status,
@@ -224,11 +255,7 @@ async function handleProxyRequest(
 
   // Forward configured headers
   if (config.forwardHeaders?.length && req.headers) {
-    const headers: Record<string, string> = {}
-    for (const name of config.forwardHeaders) {
-      const value = req.headers[name]
-      if (value) headers[name] = value
-    }
+    const headers = { ...forwarded }
     // Always set Host to target, strip Origin
     const targetHost = new URL(targetUrl).host
     headers["host"] = targetHost
@@ -270,19 +297,18 @@ async function handleProxyRequest(
 
   // Build response headers
   const upstreamContentType = response.headers.get("content-type") ?? "application/octet-stream"
+  const shared = key !== undefined && isShareable(response)
   const responseHeaders: Record<string, string> = {
     ...cors,
     "content-type": upstreamContentType,
-    "x-cors-prxy-cache": isCacheable(req.method) ? "miss" : "skip",
+    "x-cors-prxy-cache": key === undefined ? "skip" : "miss",
+    "cache-control": shared
+      ? `public, max-age=${config.cache.ttl}`
+      : response.headers.get("cache-control") ?? "no-store",
   }
 
-  if (isCacheable(req.method)) {
-    responseHeaders["cache-control"] = `public, max-age=${config.cache.ttl}`
-  }
-
-  // Cache GET/HEAD responses only
-  if (isCacheable(req.method)) {
-    await responseCache.set(targetUrl, {
+  if (shared) {
+    await responseCache.set(key, {
       status: response.status,
       headers: { "content-type": upstreamContentType },
       body,

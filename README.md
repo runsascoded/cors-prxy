@@ -51,6 +51,7 @@ This deploys to **Cloudflare Workers** by default. For AWS Lambda, add `"runtime
 | `cors.maxAge` | `number` | `86400` | `Access-Control-Max-Age` in seconds |
 | `cache.ttl` | `number` | `300` | Response cache TTL in seconds |
 | `cache.maxSize` | `number` | `1000` | Max cached responses (LRU) |
+| `cache.varyHeaders` | `string[]` | `[]` | Forwarded headers safe to share between callers (values join the cache key) |
 | `tags` | `Record<string, string>` | `{}` | Additional resource tags |
 
 ### Cloudflare config
@@ -161,9 +162,16 @@ Request: `GET /?url=<encoded-url>` (query mode) or `GET /<host>/<path>` (path mo
 
 1. Parse + validate URL against allowlist
 2. If denied: `403 { error: "Domain not allowed", allowed: [...] }`
-3. Check in-memory LRU cache (GET/HEAD only)
+3. Check the cache (GET/HEAD only; see [Caching](#caching))
 4. Fetch upstream (10s timeout, 5MB size limit)
 5. Return response with CORS headers, cache result
+
+### Caching
+
+GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and URL. A response is only cached when it's safe to hand to a different caller:
+- Requests that forward a header (see `forwardHeaders`) skip the cache, unless that header is listed in `cache.varyHeaders`, in which case its value joins the cache key. Credential headers (`authorization`, `cookie`, `proxy-authorization`) always skip it.
+- Upstream responses that aren't 2xx, set a cookie, or are marked `Cache-Control: private` / `no-store` / `no-cache` are not cached, and the client gets the upstream `Cache-Control` (or `no-store`).
+- `cache.ttl: 0` turns caching off.
 
 ### Security
 

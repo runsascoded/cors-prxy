@@ -55,6 +55,13 @@ describe("LRUCache", () => {
     expect(cache.has("a")).toBe(false)
   })
 
+  it("stores nothing when maxSize is 0", () => {
+    const cache = new LRUCache<string>(0, 60)
+    cache.set("a", "1")
+    expect(cache.get("a")).toBeUndefined()
+    expect(cache.size).toBe(0)
+  })
+
   it("tracks size correctly", () => {
     const cache = new LRUCache<string>(10, 60)
     expect(cache.size).toBe(0)
