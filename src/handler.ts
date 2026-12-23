@@ -1,7 +1,10 @@
 import { isAllowed } from "./allowlist.js"
-import { LRUCache } from "./cache.js"
+import { memoryCache } from "./cache.js"
+import type { CachedResponse, ResponseCache } from "./cache.js"
 import { parseWindow } from "./config.js"
 import type { CorsProxyConfig } from "./config.js"
+import { memoryRateLimiter } from "./rate-limit.js"
+import type { RateLimiter } from "./rate-limit.js"
 import picomatch from "picomatch"
 
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
@@ -22,25 +25,12 @@ export interface ProxyResponse {
   body: string | Buffer
 }
 
-interface CachedResponse {
-  status: number
-  headers: Record<string, string>
-  body: string
-}
+export type ProxyHandler = (req: ProxyRequest) => Promise<ProxyResponse>
 
-interface RateLimitEntry {
-  count: number
-  resetTime: number
-}
-
-let cache: LRUCache<CachedResponse> | null = null
-const rateLimitMap = new Map<string, RateLimitEntry>()
-
-function getCache(config: CorsProxyConfig): LRUCache<CachedResponse> {
-  if (!cache) {
-    cache = new LRUCache(config.cache.maxSize, config.cache.ttl)
-  }
-  return cache
+/** Per-runtime state; defaults to this process's memory. */
+export interface ProxyDeps {
+  cache?: ResponseCache
+  rateLimiter?: RateLimiter
 }
 
 function matchOrigin(requestOrigin: string, patterns: string[]): boolean {
@@ -78,20 +68,6 @@ function corsHeaders(config: CorsProxyConfig, requestOrigin?: string): Record<st
   return hdrs
 }
 
-function checkRateLimit(ip: string, config: CorsProxyConfig): boolean {
-  const now = Date.now()
-  const windowMs = parseWindow(config.rateLimit.window)
-  const entry = rateLimitMap.get(ip)
-
-  if (!entry || now > entry.resetTime) {
-    rateLimitMap.set(ip, { count: 1, resetTime: now + windowMs })
-    return true
-  }
-
-  entry.count++
-  return entry.count <= config.rateLimit.perIp
-}
-
 function isMethodAllowed(method: string, config: CorsProxyConfig): boolean {
   const methods = config.methods ?? ["GET", "HEAD"]
   return methods[0] === "*" || methods.includes(method)
@@ -126,7 +102,18 @@ function parseTargetUrl(reqUrl: string, config: CorsProxyConfig): string {
   }
 }
 
-export async function handleProxyRequest(req: ProxyRequest, config: CorsProxyConfig): Promise<ProxyResponse> {
+export function createProxyHandler(config: CorsProxyConfig, deps: ProxyDeps = {}): ProxyHandler {
+  const cache = deps.cache ?? memoryCache(config.cache.maxSize, config.cache.ttl)
+  const rateLimiter = deps.rateLimiter ?? memoryRateLimiter(config.rateLimit.perIp, parseWindow(config.rateLimit.window))
+  return req => handleProxyRequest(req, config, cache, rateLimiter)
+}
+
+async function handleProxyRequest(
+  req: ProxyRequest,
+  config: CorsProxyConfig,
+  responseCache: ResponseCache,
+  rateLimiter: RateLimiter,
+): Promise<ProxyResponse> {
   const cors = corsHeaders(config, req.origin)
 
   // OPTIONS preflight
@@ -172,7 +159,7 @@ export async function handleProxyRequest(req: ProxyRequest, config: CorsProxyCon
   }
 
   // Rate limit
-  if (req.ip && !checkRateLimit(req.ip, config)) {
+  if (req.ip && !await rateLimiter.limit(req.ip)) {
     return {
       status: 429,
       headers: { ...cors, "content-type": "application/json", "retry-after": "60" },
@@ -181,9 +168,8 @@ export async function handleProxyRequest(req: ProxyRequest, config: CorsProxyCon
   }
 
   // Check cache (only for GET/HEAD)
-  const responseCache = getCache(config)
   if (isCacheable(req.method)) {
-    const cached = responseCache.get(targetUrl)
+    const cached = await responseCache.get(targetUrl)
     if (cached) {
       return {
         status: cached.status,
@@ -270,7 +256,7 @@ export async function handleProxyRequest(req: ProxyRequest, config: CorsProxyCon
 
   // Cache GET/HEAD responses only
   if (isCacheable(req.method)) {
-    responseCache.set(targetUrl, {
+    await responseCache.set(targetUrl, {
       status: response.status,
       headers: { "content-type": upstreamContentType },
       body,

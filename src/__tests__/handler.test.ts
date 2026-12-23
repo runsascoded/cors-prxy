@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { handleProxyRequest } from "../handler.js"
+import { createProxyHandler } from "../handler.js"
+import type { ProxyRequest } from "../handler.js"
 import type { CorsProxyConfig } from "../config.js"
 
 const testConfig: CorsProxyConfig = {
@@ -18,6 +19,11 @@ const fullProxyConfig: CorsProxyConfig = {
   forwardHeaders: ["content-type", "authorization"],
   urlMode: "path",
   cache: { ttl: 0, maxSize: 0 },
+}
+
+/** One request against a fresh handler (its own cache and rate limiter). */
+function handleProxyRequest(req: ProxyRequest, config: CorsProxyConfig) {
+  return createProxyHandler(config)(req)
 }
 
 describe("handleProxyRequest", () => {

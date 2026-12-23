@@ -1,12 +1,13 @@
-import { handleProxyRequest } from "./handler.js"
+import { createProxyHandler } from "./handler.js"
 import type { CorsProxyConfig } from "./config.js"
 
 const config: CorsProxyConfig = "__CORS_PRXY_CONFIG_PLACEHOLDER__" as unknown as CorsProxyConfig
+const handle = createProxyHandler(config)
 
 export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
-    const result = await handleProxyRequest(
+    const result = await handle(
       {
         method: request.method,
         url: url.pathname + url.search,
@@ -15,7 +16,6 @@ export default {
         body: request.body,
         headers: Object.fromEntries(request.headers.entries()),
       },
-      config,
     )
     return new Response(result.body as BodyInit, {
       status: result.status,

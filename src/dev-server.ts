@@ -1,5 +1,5 @@
 import { createServer } from "node:http"
-import { handleProxyRequest } from "./handler.js"
+import { createProxyHandler } from "./handler.js"
 import type { CorsProxyConfig } from "./config.js"
 
 function collectBody(req: import("node:http").IncomingMessage): Promise<string | null> {
@@ -15,6 +15,7 @@ function collectBody(req: import("node:http").IncomingMessage): Promise<string |
 }
 
 export function startDevServer(config: CorsProxyConfig, port = 3849): void {
+  const handle = createProxyHandler(config)
   const server = createServer(async (req, res) => {
     const ip = req.socket.remoteAddress ?? "unknown"
     const body = await collectBody(req)
@@ -25,7 +26,7 @@ export function startDevServer(config: CorsProxyConfig, port = 3849): void {
       if (typeof value === "string") headers[key] = value
     }
 
-    const result = await handleProxyRequest(
+    const result = await handle(
       {
         method: req.method ?? "GET",
         url: req.url ?? "/",
@@ -34,7 +35,6 @@ export function startDevServer(config: CorsProxyConfig, port = 3849): void {
         body,
         headers,
       },
-      config,
     )
 
     res.writeHead(result.status, result.headers)

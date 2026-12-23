@@ -1,7 +1,8 @@
-import { handleProxyRequest } from "./handler.js"
+import { createProxyHandler } from "./handler.js"
 import type { CorsProxyConfig } from "./config.js"
 
 const config: CorsProxyConfig = JSON.parse(process.env.CORS_PRXY_CONFIG!)
+const handle = createProxyHandler(config)
 
 interface LambdaEvent {
   requestContext: {
@@ -33,7 +34,7 @@ export async function handler(event: LambdaEvent): Promise<LambdaResponse> {
     body = event.isBase64Encoded ? Buffer.from(event.body, "base64") : event.body
   }
 
-  const result = await handleProxyRequest(
+  const result = await handle(
     {
       method,
       url,
@@ -42,7 +43,6 @@ export async function handler(event: LambdaEvent): Promise<LambdaResponse> {
       body,
       headers: event.headers,
     },
-    config,
   )
 
   return {

@@ -44,3 +44,24 @@ export class LRUCache<T> {
     return this.map.size
   }
 }
+
+export interface CachedResponse {
+  status: number
+  headers: Record<string, string>
+  body: string
+}
+
+/** Where the handler keeps upstream responses; each entry lives for the cache's TTL. */
+export interface ResponseCache {
+  get(key: string): Promise<CachedResponse | undefined>
+  set(key: string, value: CachedResponse): Promise<void>
+}
+
+/** LRU in this process's memory: per Lambda container / Worker isolate. */
+export function memoryCache(maxSize: number, ttlSeconds: number): ResponseCache {
+  const lru = new LRUCache<CachedResponse>(maxSize, ttlSeconds)
+  return {
+    async get(key) { return lru.get(key) },
+    async set(key, value) { lru.set(key, value) },
+  }
+}
