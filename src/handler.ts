@@ -15,14 +15,15 @@ export interface ProxyRequest {
   url: string
   origin?: string
   ip?: string
-  body?: string | Buffer | ReadableStream | null
+  body?: string | Uint8Array | ReadableStream | null
   headers?: Record<string, string>
 }
 
 export interface ProxyResponse {
   status: number
   headers: Record<string, string>
-  body: string | Buffer
+  /** Upstream bytes for proxied responses; JSON text for the proxy's own errors. */
+  body: string | Uint8Array
 }
 
 export type ProxyHandler = (req: ProxyRequest) => Promise<ProxyResponse>
@@ -66,6 +67,31 @@ function corsHeaders(config: CorsProxyConfig, requestOrigin?: string): Record<st
   }
 
   return hdrs
+}
+
+/** Read a body, giving up (and cancelling the stream) once it passes `limit` bytes. */
+async function readLimited(response: Response, limit: number): Promise<Uint8Array | undefined> {
+  if (!response.body) return new Uint8Array()
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      return undefined
+    }
+    chunks.push(value)
+  }
+  const body = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return body
 }
 
 function isMethodAllowed(method: string, config: CorsProxyConfig): boolean {
@@ -233,8 +259,8 @@ async function handleProxyRequest(
     }
   }
 
-  const body = await response.text()
-  if (body.length > MAX_RESPONSE_SIZE) {
+  const body = await readLimited(response, MAX_RESPONSE_SIZE)
+  if (!body) {
     return {
       status: 413,
       headers: { ...cors, "content-type": "application/json" },

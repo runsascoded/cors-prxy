@@ -48,7 +48,7 @@ export async function handler(event: LambdaEvent): Promise<LambdaResponse> {
   return {
     statusCode: result.status,
     headers: result.headers,
-    body: typeof result.body === "string" ? result.body : result.body.toString("base64"),
+    body: typeof result.body === "string" ? result.body : Buffer.from(result.body).toString("base64"),
     isBase64Encoded: typeof result.body !== "string",
   }
 }

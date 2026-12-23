@@ -2,13 +2,13 @@ import { createServer } from "node:http"
 import { createProxyHandler } from "./handler.js"
 import type { CorsProxyConfig } from "./config.js"
 
-function collectBody(req: import("node:http").IncomingMessage): Promise<string | null> {
+function collectBody(req: import("node:http").IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     req.on("data", (chunk: Buffer) => chunks.push(chunk))
     req.on("end", () => {
       if (chunks.length === 0) return resolve(null)
-      resolve(Buffer.concat(chunks).toString("utf-8"))
+      resolve(Buffer.concat(chunks))
     })
     req.on("error", reject)
   })

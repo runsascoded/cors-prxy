@@ -21,6 +21,8 @@ const fullProxyConfig: CorsProxyConfig = {
   cache: { ttl: 0, maxSize: 0 },
 }
 
+const utf8 = (s: string) => new TextEncoder().encode(s)
+
 /** One request against a fresh handler (its own cache and rate limiter). */
 function handleProxyRequest(req: ProxyRequest, config: CorsProxyConfig) {
   return createProxyHandler(config)(req)
@@ -82,7 +84,7 @@ describe("handleProxyRequest", () => {
       testConfig,
     )
     expect(res.status).toBe(200)
-    expect(res.body).toBe("hello world")
+    expect(res.body).toEqual(utf8("hello world"))
     expect(res.headers["access-control-allow-origin"]).toBe("https://app.example.com")
     expect(res.headers["x-cors-prxy"]).toBe("test-proxy")
     expect(mockFetch).toHaveBeenCalledWith(
@@ -151,7 +153,7 @@ describe("full proxy mode", () => {
       fullProxyConfig,
     )
     expect(res.status).toBe(200)
-    expect(res.body).toBe('{"ok":true}')
+    expect(res.body).toEqual(utf8('{"ok":true}'))
   })
 
   it("forwards body for POST requests", async () => {

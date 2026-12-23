@@ -48,7 +48,7 @@ export class LRUCache<T> {
 export interface CachedResponse {
   status: number
   headers: Record<string, string>
-  body: string
+  body: Uint8Array
 }
 
 /** Where the handler keeps upstream responses; each entry lives for the cache's TTL. */

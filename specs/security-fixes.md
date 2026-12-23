@@ -2,6 +2,16 @@
 
 An audit of `src/handler.ts` (2026-12-22, from the thrds session while designing a gist proxy) found six issues, most serious first. Each item says what goes wrong, a concrete failure, and the fix. Use TFFP for each: a test in `src/__tests__/` that fails on the current code, then the fix.
 
+## Progress
+
+- [x] Refactor: `createProxyHandler(config, { cache, rateLimiter })` replaces the module-level cache and rate-limit map, so runtimes can inject shared implementations and each test gets a fresh handler.
+- [x] 6. Binary bodies: upstream bodies are read as bytes with a streaming 5MB limit; the Lambda adapter base64-encodes them; `dev` no longer decodes request bodies as UTF-8.
+- [ ] 1. Cache isolation
+- [ ] 2. Redirects
+- [ ] 5. Response hardening
+- [ ] 3. No default origins
+- [ ] 4. Shared rate limit / cache on Cloudflare
+
 ## 1. Cached responses leak between callers
 
 The cache key is the target URL alone (`responseCache.get(targetUrl)`), and GET/HEAD caching is on by default (`cache.ttl` 300). With `forwardHeaders` including `authorization` (or `cookie`, or any header that changes the upstream response), caller A's authenticated response is cached and served to caller B, who sent no credentials. The README's "full proxy mode" example sets `cache.ttl: 0`, but nothing enforces it.
