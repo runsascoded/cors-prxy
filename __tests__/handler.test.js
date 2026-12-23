@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { handleProxyRequest } from "../handler.js";
+import { createProxyHandler } from "../handler.js";
 const testConfig = {
     name: "test-proxy",
     region: "us-east-1",
@@ -16,6 +16,11 @@ const fullProxyConfig = {
     urlMode: "path",
     cache: { ttl: 0, maxSize: 0 },
 };
+const utf8 = (s) => new TextEncoder().encode(s);
+/** One request against a fresh handler (its own cache and rate limiter). */
+function handleProxyRequest(req, config) {
+    return createProxyHandler(config)(req);
+}
 describe("handleProxyRequest", () => {
     beforeEach(() => {
         vi.stubGlobal("fetch", vi.fn());
@@ -51,7 +56,7 @@ describe("handleProxyRequest", () => {
         vi.stubGlobal("fetch", mockFetch);
         const res = await handleProxyRequest({ method: "GET", url: "/?url=https://example.com/page", origin: "https://app.example.com" }, testConfig);
         expect(res.status).toBe(200);
-        expect(res.body).toBe("hello world");
+        expect(res.body).toEqual(utf8("hello world"));
         expect(res.headers["access-control-allow-origin"]).toBe("https://app.example.com");
         expect(res.headers["x-cors-prxy"]).toBe("test-proxy");
         expect(mockFetch).toHaveBeenCalledWith("https://example.com/page", expect.objectContaining({ method: "GET" }));
@@ -97,7 +102,7 @@ describe("full proxy mode", () => {
             headers: { "content-type": "application/json" },
         }, fullProxyConfig);
         expect(res.status).toBe(200);
-        expect(res.body).toBe('{"ok":true}');
+        expect(res.body).toEqual(utf8('{"ok":true}'));
     });
     it("forwards body for POST requests", async () => {
         const mockFetch = vi.fn().mockResolvedValue(new Response("ok", {

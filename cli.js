@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { program } from "commander";
-import { loadConfig, resolveRuntime } from "./config.js";
+import { loadConfig, resolveRuntime, wildcardOriginWarning } from "./config.js";
 program
     .name("cors-prxy")
     .description("Minimal, security-focused CORS proxy — deploy to Lambda or Cloudflare Workers")
@@ -12,6 +12,9 @@ program
     .action(async (opts) => {
     const config = await loadConfig(opts.config);
     const runtime = resolveRuntime(config);
+    const warning = wildcardOriginWarning(config);
+    if (warning)
+        console.warn(warning);
     console.log(`Runtime: ${runtime}`);
     const { deploy } = await import("./deploy.js");
     const result = await deploy(config);
@@ -72,6 +75,9 @@ program
     console.log(`Version:  ${proxy.version}`);
     if (proxy.repo)
         console.log(`Repo:     ${proxy.repo}`);
+    const warning = wildcardOriginWarning(config);
+    if (warning)
+        console.warn(warning);
 });
 program
     .command("logs")

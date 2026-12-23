@@ -1,17 +1,22 @@
 import { isAllowed } from "./allowlist.js";
-import { LRUCache } from "./cache.js";
-import { parseWindow } from "./config.js";
+import { memoryCache } from "./cache.js";
+import { CREDENTIAL_HEADERS, parseWindow } from "./config.js";
+import { memoryRateLimiter } from "./rate-limit.js";
 import picomatch from "picomatch";
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024; // 5MB
 const FETCH_TIMEOUT_MS = 10_000;
-let cache = null;
-const rateLimitMap = new Map();
-function getCache(config) {
-    if (!cache) {
-        cache = new LRUCache(config.cache.maxSize, config.cache.ttl);
-    }
-    return cache;
-}
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+/**
+ * On every response: upstream content must not run as a page on the proxy's origin (a browser
+ * navigating to a proxied HTML page gets an inert document; `fetch` callers are unaffected).
+ */
+const HARDENING_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "sandbox; default-src 'none'",
+};
+/** Dropped when a redirect turns the request into a bodiless GET, as the Fetch spec does. */
+const BODY_HEADERS = ["content-type", "content-encoding", "content-language", "content-location"];
 function matchOrigin(requestOrigin, patterns) {
     for (const pattern of patterns) {
         if (pattern === "*")
@@ -43,16 +48,78 @@ function corsHeaders(config, requestOrigin) {
     }
     return hdrs;
 }
-function checkRateLimit(ip, config) {
-    const now = Date.now();
-    const windowMs = parseWindow(config.rateLimit.window);
-    const entry = rateLimitMap.get(ip);
-    if (!entry || now > entry.resetTime) {
-        rateLimitMap.set(ip, { count: 1, resetTime: now + windowMs });
-        return true;
+/**
+ * Fetch `targetUrl`, following redirects only to URLs the allowlist accepts. Like the Fetch spec,
+ * 303 (and 301/302 after a POST) become a bodiless GET, and credentials are dropped when a
+ * redirect leaves the current origin.
+ */
+async function fetchUpstream(targetUrl, init, config) {
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    let url = targetUrl;
+    let { method, body } = init;
+    const headers = init.headers && { ...init.headers };
+    for (let redirects = 0;; redirects++) {
+        const response = await fetch(url, { method, body, headers, redirect: "manual", signal });
+        const location = response.headers.get("location");
+        if (!REDIRECT_STATUSES.includes(response.status) || location === null)
+            return { response };
+        await response.body?.cancel();
+        if (redirects === MAX_REDIRECTS) {
+            return { status: 502, error: { error: `Too many redirects (max ${MAX_REDIRECTS})` } };
+        }
+        let next;
+        try {
+            next = new URL(location, url);
+        }
+        catch {
+            return { status: 502, error: { error: "Invalid redirect location" } };
+        }
+        if (!isAllowed(next.href, config.allow)) {
+            return { status: 403, error: { error: "Redirect target not allowed", host: next.hostname } };
+        }
+        const toGet = (response.status === 303 && method !== "HEAD")
+            || ((response.status === 301 || response.status === 302) && method === "POST");
+        if (toGet) {
+            method = "GET";
+            body = undefined;
+        }
+        if (headers) {
+            if (toGet)
+                for (const name of BODY_HEADERS)
+                    delete headers[name];
+            if (next.origin !== new URL(url).origin)
+                for (const name of CREDENTIAL_HEADERS)
+                    delete headers[name];
+            headers["host"] = next.host;
+        }
+        url = next.href;
     }
-    entry.count++;
-    return entry.count <= config.rateLimit.perIp;
+}
+/** Read a body, giving up (and cancelling the stream) once it passes `limit` bytes. */
+async function readLimited(response, limit) {
+    if (!response.body)
+        return new Uint8Array();
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        size += value.byteLength;
+        if (size > limit) {
+            await reader.cancel();
+            return undefined;
+        }
+        chunks.push(value);
+    }
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return body;
 }
 function isMethodAllowed(method, config) {
     const methods = config.methods ?? ["GET", "HEAD"];
@@ -60,6 +127,36 @@ function isMethodAllowed(method, config) {
 }
 function isCacheable(method) {
     return method === "GET" || method === "HEAD";
+}
+/** Configured headers present on the request, to send upstream. */
+function forwardedHeaders(req, config) {
+    const headers = {};
+    for (const name of config.forwardHeaders ?? []) {
+        const value = req.headers?.[name];
+        if (value)
+            headers[name] = value;
+    }
+    return headers;
+}
+/**
+ * Shared-cache key for a request, or undefined if its response must not be shared: caching is off,
+ * the method isn't GET/HEAD, or it forwards a header not listed in `cache.varyHeaders` (which
+ * includes any credential header).
+ */
+function cacheKey(method, targetUrl, forwarded, config) {
+    if (!isCacheable(method) || config.cache.ttl <= 0 || config.cache.maxSize <= 0)
+        return undefined;
+    const vary = config.cache.varyHeaders ?? [];
+    if (Object.keys(forwarded).some(name => !vary.includes(name) || CREDENTIAL_HEADERS.includes(name)))
+        return undefined;
+    return [method, targetUrl, ...vary.map(name => `${name}: ${forwarded[name] ?? ""}`)].join("\n");
+}
+/** Whether an upstream response may be shared between callers. */
+function isShareable(response) {
+    if (!response.ok || response.headers.has("set-cookie"))
+        return false;
+    const cacheControl = response.headers.get("cache-control")?.toLowerCase() ?? "";
+    return !/(^|[\s,])(private|no-store|no-cache)\b/.test(cacheControl);
 }
 function parseTargetUrl(reqUrl, config) {
     const urlMode = config.urlMode ?? "query";
@@ -86,7 +183,15 @@ function parseTargetUrl(reqUrl, config) {
         return "";
     }
 }
-export async function handleProxyRequest(req, config) {
+export function createProxyHandler(config, deps = {}) {
+    const cache = deps.cache ?? memoryCache(config.cache.maxSize, config.cache.ttl);
+    const rateLimiter = deps.rateLimiter ?? memoryRateLimiter(config.rateLimit.perIp, parseWindow(config.rateLimit.window));
+    return async (req) => {
+        const res = await handleProxyRequest(req, config, cache, rateLimiter);
+        return { ...res, headers: { ...res.headers, ...HARDENING_HEADERS } };
+    };
+}
+async function handleProxyRequest(req, config, responseCache, rateLimiter) {
     const cors = corsHeaders(config, req.origin);
     // OPTIONS preflight
     if (req.method === "OPTIONS") {
@@ -126,17 +231,17 @@ export async function handleProxyRequest(req, config) {
         };
     }
     // Rate limit
-    if (req.ip && !checkRateLimit(req.ip, config)) {
+    if (req.ip && !await rateLimiter.limit(req.ip)) {
         return {
             status: 429,
-            headers: { ...cors, "content-type": "application/json", "retry-after": "60" },
+            headers: { ...cors, "content-type": "application/json", "retry-after": String(Math.ceil(parseWindow(config.rateLimit.window) / 1000)) },
             body: JSON.stringify({ error: "Rate limit exceeded" }),
         };
     }
-    // Check cache (only for GET/HEAD)
-    const responseCache = getCache(config);
-    if (isCacheable(req.method)) {
-        const cached = responseCache.get(targetUrl);
+    const forwarded = forwardedHeaders(req, config);
+    const key = cacheKey(req.method, targetUrl, forwarded, config);
+    if (key !== undefined) {
+        const cached = await responseCache.get(key);
         if (cached) {
             return {
                 status: cached.status,
@@ -150,34 +255,34 @@ export async function handleProxyRequest(req, config) {
             };
         }
     }
-    // Build upstream fetch options
-    const fetchInit = {
-        method: req.method,
-        redirect: "follow",
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    };
-    // Forward body for non-GET/HEAD
+    const upstreamReq = { method: req.method };
+    // Forward body for non-GET/HEAD; a stream is read up front so a 307/308 can re-send it
     if (!isCacheable(req.method) && req.body) {
-        fetchInit.body = req.body;
+        upstreamReq.body = req.body instanceof ReadableStream
+            ? new Uint8Array(await new Response(req.body).arrayBuffer())
+            : req.body;
     }
     // Forward configured headers
     if (config.forwardHeaders?.length && req.headers) {
-        const headers = {};
-        for (const name of config.forwardHeaders) {
-            const value = req.headers[name];
-            if (value)
-                headers[name] = value;
-        }
+        const headers = { ...forwarded };
         // Always set Host to target, strip Origin
         const targetHost = new URL(targetUrl).host;
         headers["host"] = targetHost;
         delete headers["origin"];
-        fetchInit.headers = headers;
+        upstreamReq.headers = headers;
     }
     // Fetch upstream
     let response;
     try {
-        response = await fetch(targetUrl, fetchInit);
+        const result = await fetchUpstream(targetUrl, upstreamReq, config);
+        if (!("response" in result)) {
+            return {
+                status: result.status,
+                headers: { ...cors, "content-type": "application/json" },
+                body: JSON.stringify(result.error),
+            };
+        }
+        response = result.response;
     }
     catch (err) {
         const message = err instanceof Error ? err.message : "Upstream fetch failed";
@@ -196,8 +301,8 @@ export async function handleProxyRequest(req, config) {
             body: JSON.stringify({ error: "Response too large (>5MB)" }),
         };
     }
-    const body = await response.text();
-    if (body.length > MAX_RESPONSE_SIZE) {
+    const body = await readLimited(response, MAX_RESPONSE_SIZE);
+    if (!body) {
         return {
             status: 413,
             headers: { ...cors, "content-type": "application/json" },
@@ -206,17 +311,17 @@ export async function handleProxyRequest(req, config) {
     }
     // Build response headers
     const upstreamContentType = response.headers.get("content-type") ?? "application/octet-stream";
+    const shared = key !== undefined && isShareable(response);
     const responseHeaders = {
         ...cors,
         "content-type": upstreamContentType,
-        "x-cors-prxy-cache": isCacheable(req.method) ? "miss" : "skip",
+        "x-cors-prxy-cache": key === undefined ? "skip" : "miss",
+        "cache-control": shared
+            ? `public, max-age=${config.cache.ttl}`
+            : response.headers.get("cache-control") ?? "no-store",
     };
-    if (isCacheable(req.method)) {
-        responseHeaders["cache-control"] = `public, max-age=${config.cache.ttl}`;
-    }
-    // Cache GET/HEAD responses only
-    if (isCacheable(req.method)) {
-        responseCache.set(targetUrl, {
+    if (shared) {
+        await responseCache.set(key, {
             status: response.status,
             headers: { "content-type": upstreamContentType },
             body,

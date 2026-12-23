@@ -14,7 +14,14 @@ export interface CorsConfig {
 export interface CacheConfig {
     ttl: number;
     maxSize: number;
+    /**
+     * Forwarded headers that don't make a response caller-specific (e.g. `accept`); their values
+     * join the cache key. A request carrying any other forwarded header bypasses the cache.
+     */
+    varyHeaders?: string[];
 }
+/** Headers that identify the caller: requests carrying them are never cached. */
+export declare const CREDENTIAL_HEADERS: string[];
 export type Runtime = "cloudflare" | "lambda";
 export interface CloudflareConfig {
     accountId?: string;
@@ -45,3 +52,7 @@ export interface CorsProxyConfig {
 export declare function resolveRuntime(config: CorsProxyConfig): Runtime;
 export declare function parseWindow(s: string): number;
 export declare function loadConfig(path?: string): Promise<CorsProxyConfig>;
+/** Validate a parsed config file and fill in defaults. */
+export declare function parseConfig(parsed: Record<string, unknown>): CorsProxyConfig;
+/** Set when `cors.origins` lets any website use the proxy (allowed, but worth a reminder). */
+export declare function wildcardOriginWarning(config: CorsProxyConfig): string | undefined;

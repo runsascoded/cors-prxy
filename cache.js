@@ -20,6 +20,8 @@ export class LRUCache {
         return entry.value;
     }
     set(key, value) {
+        if (this.maxSize <= 0)
+            return;
         this.map.delete(key);
         if (this.map.size >= this.maxSize) {
             // Evict oldest (first key)
@@ -35,5 +37,13 @@ export class LRUCache {
     get size() {
         return this.map.size;
     }
+}
+/** LRU in this process's memory: per Lambda container / Worker isolate. */
+export function memoryCache(maxSize, ttlSeconds) {
+    const lru = new LRUCache(maxSize, ttlSeconds);
+    return {
+        async get(key) { return lru.get(key); },
+        async set(key, value) { lru.set(key, value); },
+    };
 }
 //# sourceMappingURL=cache.js.map
