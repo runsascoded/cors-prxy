@@ -181,6 +181,7 @@ GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and U
 - **Rate limiting**: per-IP, in-memory (resets on cold start)
 - **Methods**: configurable — read-only by default, opt-in for mutations
 - **Header forwarding**: explicit allowlist only — no cookies/credentials forwarded by default
+- **Inert responses**: every response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so a proxied HTML page opened directly can't run scripts on the proxy's origin (`fetch` callers are unaffected)
 - **Size limit**: responses >5MB rejected
 - **Timeout**: 10s upstream fetch timeout
 

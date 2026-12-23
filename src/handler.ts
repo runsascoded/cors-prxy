@@ -11,6 +11,14 @@ const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
 const FETCH_TIMEOUT_MS = 10_000
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
+/**
+ * On every response: upstream content must not run as a page on the proxy's origin (a browser
+ * navigating to a proxied HTML page gets an inert document; `fetch` callers are unaffected).
+ */
+const HARDENING_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "sandbox; default-src 'none'",
+}
 /** Dropped when a redirect turns the request into a bodiless GET, as the Fetch spec does. */
 const BODY_HEADERS = ["content-type", "content-encoding", "content-language", "content-location"]
 
@@ -218,7 +226,10 @@ function parseTargetUrl(reqUrl: string, config: CorsProxyConfig): string {
 export function createProxyHandler(config: CorsProxyConfig, deps: ProxyDeps = {}): ProxyHandler {
   const cache = deps.cache ?? memoryCache(config.cache.maxSize, config.cache.ttl)
   const rateLimiter = deps.rateLimiter ?? memoryRateLimiter(config.rateLimit.perIp, parseWindow(config.rateLimit.window))
-  return req => handleProxyRequest(req, config, cache, rateLimiter)
+  return async req => {
+    const res = await handleProxyRequest(req, config, cache, rateLimiter)
+    return { ...res, headers: { ...res.headers, ...HARDENING_HEADERS } }
+  }
 }
 
 async function handleProxyRequest(

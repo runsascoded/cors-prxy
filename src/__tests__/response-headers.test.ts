@@ -1,0 +1,56 @@
+import { describe, it, expect, vi, afterEach } from "vitest"
+import { createProxyHandler } from "../handler.js"
+import type { CorsProxyConfig } from "../config.js"
+
+const config: CorsProxyConfig = {
+  name: "test-proxy",
+  region: "us-east-1",
+  allow: ["example.com"],
+  rateLimit: { perIp: 60, window: "1m" },
+  cors: { origins: ["https://app.example.com"], maxAge: 86400 },
+  cache: { ttl: 300, maxSize: 100 },
+  tags: {},
+}
+
+const cors = {
+  "access-control-allow-origin": "https://app.example.com",
+  "access-control-allow-methods": "GET, HEAD, OPTIONS",
+  "access-control-max-age": "86400",
+  "x-cors-prxy": "test-proxy",
+}
+
+/** Proxied content must not run as a page on the proxy's origin. */
+const hardening = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "sandbox; default-src 'none'",
+}
+
+const req = (url: string) => ({ method: "GET", url: `/?url=${encodeURIComponent(url)}`, origin: "https://app.example.com" })
+
+describe("response headers", () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it("make proxied HTML inert, fresh and cached", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<script>alert(1)</script>", {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    })))
+    const handle = createProxyHandler(config)
+    const fresh = await handle(req("https://example.com/page"))
+    const cached = await handle(req("https://example.com/page"))
+    const expected = (cache: string) => ({
+      ...cors,
+      "content-type": "text/html; charset=utf-8",
+      "x-cors-prxy-cache": cache,
+      "cache-control": "public, max-age=300",
+      ...hardening,
+    })
+    expect(fresh.headers).toEqual(expected("miss"))
+    expect(cached.headers).toEqual(expected("hit"))
+  })
+
+  it("apply to the proxy's own error responses", async () => {
+    const res = await createProxyHandler(config)(req("https://evil.test/"))
+    expect(res.headers).toEqual({ ...cors, "content-type": "application/json", ...hardening })
+  })
+})
