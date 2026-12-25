@@ -57,8 +57,8 @@ describe("cache isolation", () => {
         const res = await createProxyHandler(config)(get({ authorization: "Bearer alice" }));
         expect(res.headers["cache-control"]).toBe("no-store");
     });
-    it("does not cache upstream responses marked private or no-store", async () => {
-        for (const cc of ["private, max-age=60", "no-store"]) {
+    it("does not cache upstream responses marked no-store", async () => {
+        for (const cc of ["no-store", "private, no-store, max-age=0"]) {
             upstream({ "cache-control": cc });
             expect(await run(config, [get(), get()])).toEqual([
                 [200, "miss", "body #1"],
@@ -66,12 +66,21 @@ describe("cache isolation", () => {
             ]);
         }
     });
-    it("does not cache upstream responses that set cookies", async () => {
-        upstream({ "set-cookie": "session=xyz" });
-        expect(await run(config, [get(), get()])).toEqual([
-            [200, "miss", "body #1"],
-            [200, "miss", "body #2"],
-        ]);
+    // Callers sharing an entry sent upstream identical anonymous requests, so `private` (which
+    // GitHub sends on logged-out pages) can't mark anything specific to one of them; `no-cache` is
+    // freshness, which `cache.ttl` overrides; cookies are never relayed or stored.
+    it("caches anonymous responses marked private or no-cache, or that set cookies", async () => {
+        for (const headers of [
+            { "cache-control": "max-age=0, private, must-revalidate" },
+            { "cache-control": "no-cache" },
+            { "set-cookie": "_gh_sess=xyz; path=/; secure; HttpOnly" },
+        ]) {
+            upstream(headers);
+            expect(await run(config, [get(), get()])).toEqual([
+                [200, "miss", "body #1"],
+                [200, "hit", "body #1"],
+            ]);
+        }
     });
     it("does not cache upstream errors", async () => {
         upstream({}, 503);

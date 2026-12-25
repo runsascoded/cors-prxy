@@ -39,11 +39,12 @@ describe("workerMetadata", () => {
     });
 });
 describe("rateLimitNamespaceId", () => {
-    it("is a stable positive integer string per worker name", () => {
-        const ids = ["cors-prxy-a", "cors-prxy-b", "cors-prxy-og-crd", "cors-prxy-aws-static-sso"].map(rateLimitNamespaceId);
-        expect(ids.map(id => /^[1-9]\d*$/.test(id))).toEqual([true, true, true, true]);
-        expect(new Set(ids).size).toBe(4);
-        expect(rateLimitNamespaceId("cors-prxy-a")).toBe(ids[0]);
+    it("is a stable positive 31-bit integer string per worker name", () => {
+        const names = ["cors-prxy-a", "cors-prxy-b", "cors-prxy-og-crd", "cors-prxy-aws-static-sso"];
+        const ids = names.map(rateLimitNamespaceId);
+        expect(ids).toEqual(["290528217", "340861074", "558525609", "2010025038"]);
+        expect(ids.map(id => /^[1-9]\d*$/.test(id) && Number(id) <= 2 ** 31 - 1)).toEqual([true, true, true, true]);
+        expect(names.map(rateLimitNamespaceId)).toEqual(ids);
     });
 });
 /** A stand-in for `caches.default`: stores responses by URL, ignoring expiry. */

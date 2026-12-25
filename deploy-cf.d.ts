@@ -3,7 +3,7 @@ import type { DeployResult } from "./deploy-lambda.js";
 export declare function resolveAccountId(apiToken: string, config?: CorsProxyConfig): Promise<string>;
 /**
  * FNV-1a hash of the worker name: a stable rate-limit namespace per proxy, so proxies on one
- * account don't share counters.
+ * account don't share counters. Kept within 1..2^31-1: Cloudflare only says "a positive integer".
  */
 export declare function rateLimitNamespaceId(workerName: string): string;
 /** Upload metadata for the worker script, including its rate-limit binding. */

@@ -34,14 +34,14 @@ function getWorkerName(config) {
 }
 /**
  * FNV-1a hash of the worker name: a stable rate-limit namespace per proxy, so proxies on one
- * account don't share counters.
+ * account don't share counters. Kept within 1..2^31-1: Cloudflare only says "a positive integer".
  */
 export function rateLimitNamespaceId(workerName) {
     let hash = 0x811c9dc5;
     for (const byte of new TextEncoder().encode(workerName)) {
         hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
     }
-    return String(hash || 1);
+    return String(hash % 0x7fffffff || 1);
 }
 /** Workers rate limits count per 10s or 60s window only. */
 const CF_RATE_LIMIT_PERIODS = { 10_000: 10, 60_000: 60 };

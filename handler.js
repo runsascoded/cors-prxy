@@ -151,12 +151,16 @@ function cacheKey(method, targetUrl, forwarded, config) {
         return undefined;
     return [method, targetUrl, ...vary.map(name => `${name}: ${forwarded[name] ?? ""}`)].join("\n");
 }
-/** Whether an upstream response may be shared between callers. */
+/**
+ * Whether an upstream response may be shared between callers (whose requests, by `cacheKey`, were
+ * identical and carried no credentials). `private` and `Set-Cookie` don't block it: upstream saw
+ * the same anonymous request from each caller, and cookies are never relayed or stored. `no-store`
+ * does, e.g. for a one-time value handed out on an anonymous GET. `cache.ttl` overrides freshness
+ * (`max-age`, `no-cache`).
+ */
 function isShareable(response) {
-    if (!response.ok || response.headers.has("set-cookie"))
-        return false;
     const cacheControl = response.headers.get("cache-control")?.toLowerCase() ?? "";
-    return !/(^|[\s,])(private|no-store|no-cache)\b/.test(cacheControl);
+    return response.ok && !/(^|[\s,])no-store\b/.test(cacheControl);
 }
 function parseTargetUrl(reqUrl, config) {
     const urlMode = config.urlMode ?? "query";
