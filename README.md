@@ -173,7 +173,8 @@ Request: `GET /?url=<encoded-url>` (query mode) or `GET /<host>/<path>` (path mo
 
 GET and HEAD responses are cached for `cache.ttl` seconds, keyed by method and URL. A response is only cached when it's safe to hand to a different caller:
 - Requests that forward a header (see `forwardHeaders`) skip the cache, unless that header is listed in `cache.varyHeaders`, in which case its value joins the cache key. Credential headers (`authorization`, `cookie`, `proxy-authorization`) always skip it.
-- Upstream responses that aren't 2xx, set a cookie, or are marked `Cache-Control: private` / `no-store` / `no-cache` are not cached, and the client gets the upstream `Cache-Control` (or `no-store`).
+- Upstream responses that aren't 2xx, or are marked `Cache-Control: no-store`, are not cached, and the client gets the upstream `Cache-Control` (or `no-store`).
+- Other upstream `Cache-Control` directives don't stop caching. Callers sharing an entry sent the same anonymous request, so upstream couldn't have tailored a `private` response to one of them (GitHub marks logged-out pages `private`). `cache.ttl` overrides freshness (`max-age`, `no-cache`). Upstream cookies are never passed on or stored.
 - `cache.ttl: 0` turns caching off.
 
 Each Lambda container / Worker isolate keeps an in-memory LRU (`cache.maxSize` entries). On Cloudflare, responses also go to the [Cache API], which the worker's isolates in a Cloudflare location share. Cloudflare's docs mention only custom domains, but it works on `workers.dev` too: tested in Dec 2026, an entry stored by one isolate was read by five others in the same location.

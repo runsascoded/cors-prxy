@@ -49,6 +49,44 @@ describe("response headers", () => {
     expect(cached.headers).toEqual(expected("hit"))
   })
 
+  it("serve an anonymous `private` page that set a cookie as public, without the cookie", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>repo</html>", {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "max-age=0, private, must-revalidate",
+        "set-cookie": "_gh_sess=xyz; path=/; secure; HttpOnly",
+      },
+    })))
+    const handle = createProxyHandler(config)
+    const fresh = await handle(req("https://example.com/repo"))
+    const cached = await handle(req("https://example.com/repo"))
+    const expected = (cache: string) => ({
+      ...cors,
+      "content-type": "text/html; charset=utf-8",
+      "x-cors-prxy-cache": cache,
+      "cache-control": "public, max-age=300",
+      ...hardening,
+    })
+    expect(fresh.headers).toEqual(expected("miss"))
+    expect(cached.headers).toEqual(expected("hit"))
+  })
+
+  it("pass upstream `cache-control` through for `no-store` responses", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("code: 1234", {
+      status: 200,
+      headers: { "content-type": "text/plain", "cache-control": "private, no-store" },
+    })))
+    const res = await createProxyHandler(config)(req("https://example.com/code"))
+    expect(res.headers).toEqual({
+      ...cors,
+      "content-type": "text/plain",
+      "x-cors-prxy-cache": "miss",
+      "cache-control": "private, no-store",
+      ...hardening,
+    })
+  })
+
   it("apply to the proxy's own error responses", async () => {
     const res = await createProxyHandler(config)(req("https://evil.test/"))
     expect(res.headers).toEqual({ ...cors, "content-type": "application/json", ...hardening })
