@@ -21,6 +21,7 @@ An audit of `src/handler.ts` (2026-12-22, from the thrds session while designing
   - The Cache API works on `workers.dev`: an entry stored by one isolate was read by five others in EWR. So the second tier is the one that shares responses across isolates.
   - aws-static-sso: same statuses and AWS bodies before and after (preflight 204, invalid OIDC `client/register` 400, portal 401); only the new hardening headers and `cache-control: no-store` / `x-cors-prxy-cache: skip` differ.
   - GitHub HTML pages send `cache-control: max-age=0, private, must-revalidate`, so item 1's original "don't cache `private`" rule stopped og-crd's proxy from caching anything (before, they were cached for `cache.ttl`). Item 1 now only excludes `no-store`.
+  - 2026-12-25, redeployed both with `e3dc6e8`: og-crd's six demo repo pages return 200 with `og:image`, and a second pass hits the cache for all six (0.10–0.17s vs 0.56–0.98s). The namespace IDs are 558525609 (og-crd, unchanged) and 2010025038 (aws-static-sso, was 4157508685). aws-static-sso's probes match the previous deploy.
 
 ## 1. Cached responses leak between callers
 
